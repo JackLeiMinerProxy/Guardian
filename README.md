@@ -4,6 +4,22 @@ Emby 防护网关 · Linux AMD64 上机候选版。单镜像单容器：PostgreS
 
 本仓库公开提供**发行版安装包与文档**，方便任意设备拉取安装；**源码闭源，不随仓库分发**。发行包只含离线镜像、已构建程序、安装/编排脚本与运维文档，不含任何源码、构建脚本与测试代码（含源码的完整交付包由作者另行私有保管）。
 
+## 一键安装（推荐，Linux + Docker）
+
+在 Ubuntu/Debian x86_64 服务器上执行（两条命令分开运行，或用 `&&` 连成一行）：
+
+```bash
+curl -fsSL -o install.sh https://raw.githubusercontent.com/JackLeiMinerProxy/Guardian/main/install.sh
+sudo bash install.sh
+```
+
+脚本自动完成：安装 Docker/Compose（如缺）→ 下载发行包分卷并合并校验（SHA256 内置）→ 解压到 `/opt/guardian` → 询问 Emby 地址 → 离线加载镜像启动 → 健康检查 → 打印首次引导码与 SSH 隧道访问方法。国内服务器可加 `--aliyun` 用阿里云镜像安装 Docker。
+
+- 已安装时再次运行会询问是否升级：先自动备份数据，失败自动回滚，`data` 数据目录绝不触碰；也可直接 `sudo bash install.sh --upgrade`。
+- 非交互安装：`sudo bash install.sh --yes --emby-url http://host.docker.internal:8096`。
+- 离线安装：把发行包放到服务器后 `sudo bash install.sh --zip /路径/Guardian-2.0-release.zip`。
+- `sudo bash install.sh --help` 查看全部参数。
+
 ## 目录结构
 
 | 目录 | 内容 |
@@ -36,7 +52,7 @@ certutil -hashfile Guardian-2.0-release.zip SHA256
 
 `SHA256SUMS`（仓库根目录）列出全部入库交付文件的指纹，可用 `sha256sum -c SHA256SUMS` 核对（发行包一行需先合并）。
 
-## 安装
+## 手动安装（可选）
 
 - 解压发行包 → 进入 guardian 目录 → `sha256sum -c SHA256SUMS` → `sudo bash manage.sh install <容器可达的 Emby 地址>`，详见包内 README 与 `MD/README.md`。
 - 安装走 `docker load` 离线镜像并以 `--no-build` 启动，全程无需源码与联网构建。
