@@ -1,8 +1,9 @@
 name: Guardian Docker smoke test
 on:
   push:
-    branches: [main, installer-v3-check]
+    branches: [guardian-v01-qa]
     paths: ['install.sh', 'release.txt', '.github/workflows/smoke.yml']
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,7 +23,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo bash install.sh --yes --zip "$PWD/程序/Guardian-2.0-release.zip" --cache /mnt/guardian-check > "$RUNNER_TEMP/install.log" 2>&1 || {
-            tail -20 "$RUNNER_TEMP/install.log"
+            grep -vE "[0-9a-f]{32}" "$RUNNER_TEMP/install.log" |tail -20
             exit 1
           }
           sudo test -s /opt/guardian/guardian/data/bootstrap
@@ -45,11 +46,114 @@ jobs:
           sudo cat /opt/guardian/guardian/data/bootstrap | jq -Rs '{Name:"tester",Password:"offline-Example-12345",Boot:rtrimstr("\n")}' | curl -fsS -H 'X-Guardian: 1' -H 'Content-Type: application/json' -c "$RUNNER_TEMP/cookie" --data-binary @- "$url/login" >/dev/null
           mkdir "$RUNNER_TEMP/www"
           echo proxytest > "$RUNNER_TEMP/www/index.html"
-          python3 -m http.server 8096 --directory "$RUNNER_TEMP/www" &
+          cat > "$RUNNER_TEMP/fake.py" <<'PY'
+          from http.server import HTTPServer,BaseHTTPRequestHandler
+          class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+              self.send_response(403 if 'private' in self.path else 500 if 'Images' in self.path else 200)
+              self.end_headers()
+              self.wfile.write(b'proxytest')
+            do_POST=do_GET
+          HTTPServer(('',8096),H).serve_forever()
+          PY
+          python3 "$RUNNER_TEMP/fake.py" &
+
           curl -fsS -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" -d '{"url":"http://host.docker.internal:8096"}' "$url/origin"
           curl -fsS --retry 4 --retry-all-errors http://127.0.0.1:40000/ | grep proxytest
+          api(){ curl -fsS -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" "$@"; }
+          api "$url/account" | jq -e '.name=="tester"'
+          api "$url/protection" | jq -e '.interval==30'
+          hb(){ curl -s -o /dev/null -w '%{http_code}' -d "$1" -H 'Authorization: MediaBrowser Token="mock"' -H 'User-Agent: Infuse-Direct' http://127.0.0.1:40000/Sessions/Playing/Progress; }
+          test "$(hb '{"PositionTicks":100000000}')" != 204
+          test "$(hb '{"PositionTicks":110000000}')" = 204
+          test "$(hb '{"IsPaused":true}')" != 204
+          for n in {1..10}; do curl -s -o /dev/null http://127.0.0.1:40000/Users/123/Items/$n/HideFromResume; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:40000/emby/Users/123/Items/99/HideFromResume?Hide=false)" = 200
+          api "$url/dashboard" | jq -e '.beats==1 and .personal==1'
+          base=http://127.0.0.1:40000
+          img="$base/Items/1/Images/Primary"
+          curl -fsS "$img?Tag=a" > "$RUNNER_TEMP/one.jpg"
+          file "$RUNNER_TEMP/one.jpg" | grep 'JPEG image data'
+          curl -fsS "$img?Tag=a" | cmp "$RUNNER_TEMP/one.jpg" -
+          curl -fsS "$img?Tag=b" >/dev/null
+          test "$(curl -s -w '%{http_code}' -o /dev/null "$base/Items/private/Images/Primary")" = 403
+          api "$url/dashboard" | jq -e '.hits==1 and .errors==2 and .files==2'
+          api "$url/protection" > "$RUNNER_TEMP/options"
+          api -d "$(jq '.moon=false | .all=true' "$RUNNER_TEMP/options")" "$url/protection"
+          for expected in 500 500 200 200; do
+            test "$(curl -s -w '%{http_code}' -o /dev/null -H 'X-Emby-Token: one' "$img")" = "$expected"
+          done
+          test "$(curl -s -w '%{http_code}' -o /dev/null -H 'X-Emby-Token: two' "$img")" = 500
+          curl -fsS "$base/Users/b/Items/a/HideFromResume?Hide=true" > "$RUNNER_TEMP/empty"
+          test ! -s "$RUNNER_TEMP/empty"
+          api -d @"$RUNNER_TEMP/options" "$url/protection"
+          for pos in 200000000 200000000 500000000 100000000; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -d "{\"PositionTicks\":$pos}" "$base/emby/Sessions/Playing/Progress?api_key=other")
+            echo "$code" >> "$RUNNER_TEMP/codes"
+          done
+          test "$(paste -sd, "$RUNNER_TEMP/codes")" = 200,204,200,200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -d '{"EventName":"Pause"}' "$base/emby/Sessions/Playing/Progress?api_key=other")" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -d '{}' "$base/emby/Sessions/Playing/Progress")" = 200
+          google-chrome --headless=new --disable-dev-shm-usage --no-first-run --no-default-browser-check --no-sandbox --remote-debugging-port=9222 --user-data-dir="$RUNNER_TEMP/browser" about:blank > /dev/null 2>&1 &
+          curl --retry 25 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:9222/json/version >/dev/null
+          node <<'JS'
+          (async()=>{
+           const t=(await (await fetch("http://127.0.0.1:9222/json/list")).json()).find(t=>t.type==='page')
+           const ws=new WebSocket(t.webSocketDebuggerUrl)
+           await new Promise(r=>ws.onopen=r)
+           let id=0
+           function call(method,params={}){return new Promise((res,rej)=>{const n=++id;ws.onmessage=e=>{let a=JSON.parse(e.data);if(a.id===n)a.error?rej(a.error):res(a.result)};ws.send(JSON.stringify({method,params,id:n}))})}
+           const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+           const ev=async expression=>(await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})).result.value
+           await call('Page.navigate',{url:'http://127.0.0.1:40001/'})
+           await sleep(1200)
+           if(await ev(`fetch('/api/login',{method:'POST',headers:{'X-Guardian':'1'},body:JSON.stringify({Name:'tester',Password:'offline-Example-12345'})}).then(r=>r.status)`)!==200)throw Error('login')
+           await call('Page.reload');await sleep(1500)
+           for(const width of [1440,390]){
+             await call('Emulation.setDeviceMetricsOverride',{width,height:900,mobile:false,deviceScaleFactor:1})
+             for(const page of ['运行总览','播放进度频率防护','删除播放记录防护','图片防护']){
+              await ev(`[...document.querySelectorAll('aside button')].find(x=>x.textContent.trim()==='${page}').click()`)
+              await sleep(300)
+              let a=await ev(`[document.querySelector('h1')?.innerText,document.body.scrollWidth,document.querySelectorAll('section').length,document.querySelector('.version')?.textContent]`)
+              console.log(width,a)
+              if(!a||a[0]!==page||a[1]>width+1||!a[2]||!/^v[0-9]+[.][0-9]$/.test(a[3]))throw Error('UI')
+             }
+           }
+           ws.close()
+          })().catch(e=>{console.error(e);process.exit(1)})
+          JS
+          api -d '{"name":"updated","old":"offline-Example-12345","new":"changed-secret-tester"}' "$url/account"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" "$url/account")" = 401
+          curl -fsS -H 'X-Guardian: 1' -d '{"Name":"updated","Password":"changed-secret-tester"}' "$url/login" >/dev/null
           sudo bash install.sh --upgrade --force --zip "$PWD/程序/Guardian-2.0-release.zip"
           sudo bash install.sh --rollback --yes
           curl -fsS http://127.0.0.1:40000/ | grep proxytest
           sudo bash install.sh --uninstall --yes
           sudo bash install.sh --start
+          sudo touch /mnt/guardian-check/keep
+          printf 'DELETE\n' | sudo script -qec 'bash install.sh --purge' /dev/null
+          sudo test -f /mnt/guardian-check/keep
+          sudo test ! -e /opt/guardian/guardian/data
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 验证 Beta 2 升级、回滚及数据保留
+        run: |
+          set -euo pipefail
+          bash 程序/merge-release.sh
+          git show 147271efedd01272e84c4ad64a3e38acbc91a850:install.sh > "$RUNNER_TEMP/old.sh"
+          zip="$PWD/程序/Guardian-2.0-release.zip"
+          sudo bash "$RUNNER_TEMP/old.sh" --yes --dir /mnt/old --emby-url http://host.docker.internal:8096 --zip "$zip" >/dev/null
+          before=$(sudo sha256sum /mnt/old/guardian/data/bootstrap)
+          sudo bash install.sh --upgrade --zip "$zip"
+          test "$before" = "$(sudo sha256sum /mnt/old/guardian/data/bootstrap)"
+          sudo grep -qx 'http://host.docker.internal:8096' /mnt/old/guardian/data/route/url
+          sudo grep -Eq "^[0-9]{2,}$" /mnt/old/guardian/.installer-version
+          sudo bash install.sh --rollback --yes
+          sudo grep -qx 3 /mnt/old/guardian/.installer-version
+          test "$before" = "$(sudo sha256sum /mnt/old/guardian/data/bootstrap)"
