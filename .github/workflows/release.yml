@@ -1,0 +1,35 @@
+name: Guardian candidate
+on:
+  push:
+    branches: [main]
+    paths: ['release.txt', '.github/workflows/release.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 校验发行文件
+        run: |
+          set -euo pipefail
+          bash -n install.sh
+          bash 程序/merge-release.sh
+          sha256sum -c SHA256SUMS
+          unzip -tq 程序/Guardian-2.0-release.zip
+          unzip -Z1 程序/Guardian-2.0-release.zip > "$RUNNER_TEMP/files"
+          if grep -Ei '(^|/)(src|[.]git|[.]env|Dockerfile|go[.]mod)(/|$)|[.](go|vue|tsx?|map|pem|key)$' "$RUNNER_TEMP/files"; then exit 1; fi
+          cd 程序
+          sha256sum Guardian-2.0-release.zip > Guardian-2.0-release.zip.sha256
+      - name: 发布测试版
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r version rest < release.txt
+          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$ ]]
+          gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Guardian $version" --notes-file CHANGELOG.md 程序/Guardian-2.0-release.zip 程序/Guardian-2.0-release.zip.sha256 install.sh

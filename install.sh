@@ -7,7 +7,7 @@
 #   sudo bash install.sh
 #   一行版：curl -fsSL -o install.sh https://raw.githubusercontent.com/JackLeiMinerProxy/Guardian/main/install.sh && sudo bash install.sh
 #
-#   sudo bash install.sh --upgrade        # 已安装时升级（先备份，失败自动回滚，数据绝不动）
+#   sudo bash install.sh --upgrade        # 已安装时升级（先备份，失败自动回滚，保留快照）
 #   sudo bash install.sh --yes --emby-url http://host.docker.internal:8096   # 非交互安装
 #
 # 可选参数：
@@ -34,6 +34,7 @@
 #   - 在克隆的仓库目录内运行时自动使用本地分卷，不重复下载。
 #===============================================================================
 set -Eeuo pipefail
+umask 077
 
 #--------------------------------- 常量与默认值 ---------------------------------
 REPO_RAW="https://raw.githubusercontent.com/JackLeiMinerProxy/Guardian/main"
@@ -80,15 +81,23 @@ usage() {
   exit 0
 }
 
-cleanup() { [[ -n "$STAGING" && -d "$STAGING" ]] && rm -rf "$STAGING"; }
-on_error() {
-  local line="$1"
-  if [[ "$ROLLBACK_ARMED" == "1" ]]; then rollback; fi
-  cleanup
-  die "脚本在第 $line 行执行失败（数据目录未被修改）"
+SNAP=""
+finish() {
+  local rc=$?
+  trap - EXIT ERR
+  trap '' INT TERM HUP
+  set +e
+  if (( ROLLBACK_ARMED )); then
+    rc=1
+    if rollback; then warn "已恢复旧程序和升级前快照，请核对服务"
+    else warn "恢复未完成，暂停操作并检查 $SNAP 和 $APP_DIR"; fi
+  fi
+  if [[ -n "$STAGING" && -d "$STAGING" ]]; then rm -rf -- "$STAGING"; fi
+  exit "$rc"
 }
-trap 'on_error $LINENO' ERR
-trap cleanup EXIT
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 #--------------------------------- 参数解析 ---------------------------------
 while [[ $# -gt 0 ]]; do
@@ -113,15 +122,15 @@ ask() { # ask "提示" "Y|N"
   (( ASSUME_YES )) && return 0
   [[ "$def" == "Y" ]] && hint="[Y/n]" || hint="[y/N]"
   [[ -e /dev/tty ]] || die "非交互环境无法确认，请加 --yes 参数"
-  read -r -p "$prompt $hint " ans < /dev/tty || ans=""
+  read -r -p "$prompt $hint " ans < /dev/tty || die "输入中断"
   ans="${ans:-$def}"
   [[ "$ans" =~ ^[Yy] ]]
 }
 
 read_tty() { # read_tty "提示" → 输出到 stdout
   local ans
-  [[ -e /dev/tty ]] || die "非交互环境请用 --emby-url 指定 Emby 地址"
-  read -r -p "$1" ans < /dev/tty || ans=""
+  [[ -e /dev/tty ]] || die "请使用 --emby-url"
+  read -r -p "$1" ans < /dev/tty || die "输入中断"
   printf '%s' "$ans"
 }
 
@@ -198,6 +207,22 @@ disk_check() {
 }
 
 #--------------------------------- 发行包获取与校验 ---------------------------------
+resolve_version() {
+  [[ -z "$LOCAL_ZIP" ]] || return 0
+  local line version size digest pg schema extra
+  line="$(curl --proto '=https' --proto-redir '=https' -fsSL --max-time 30 --retry 2 "$REPO_RAW/release.txt")" || die "版本查询失败，可用配套脚本和 --zip 离线安装"
+  read -r version size digest pg schema extra <<< "$line"
+  [[ "$line" != *$'\n'* && "$version" =~ ^[0-9][0-9a-z.+-]{0,63}$ && "$size" =~ ^[1-9][0-9]{0,9}$ && "$digest" =~ ^[0-9a-f]{64}$ && "$pg" == 17 && "$schema" == 1 && -z "$extra" ]] || die "版本清单无效或数据库版本不兼容，请查看迁移说明"
+  log "目标版本 $version"
+  if [[ "$digest" != "$RELEASE_SHA256" ]]; then
+    REMOTE_ONLY=1
+    RELEASE_SIZE="$size"
+    RELEASE_SHA256="$digest"
+  else
+    [[ "$size" == "$RELEASE_SIZE" ]] || die "版本清单长度冲突"
+  fi
+}
+REMOTE_ONLY=0
 fetch_release() { # 产出：$STAGING/$RELEASE_NAME（已校验）
   mkdir -p "$INSTALL_DIR"
   STAGING="$(mktemp -d "$INSTALL_DIR/.staging-XXXXXX")"
@@ -206,11 +231,11 @@ fetch_release() { # 产出：$STAGING/$RELEASE_NAME（已校验）
   if [[ -n "$LOCAL_ZIP" ]]; then
     [[ -f "$LOCAL_ZIP" ]] || die "指定的发行包不存在：$LOCAL_ZIP"
     log "使用本地发行包：$LOCAL_ZIP"
-    cp -a "$LOCAL_ZIP" "$zip"
-  elif [[ -f "$SCRIPT_DIR/$RELEASE_NAME" ]]; then
+    cp -L "$LOCAL_ZIP" "$zip"
+  elif (( ! REMOTE_ONLY )) && [[ -f "$SCRIPT_DIR/$RELEASE_NAME" ]]; then
     log "使用脚本旁的本地发行包"
-    cp -a "$SCRIPT_DIR/$RELEASE_NAME" "$zip"
-  elif [[ -f "$SCRIPT_DIR/程序/$RELEASE_NAME.part-aa" || -f "$SCRIPT_DIR/$RELEASE_NAME.part-aa" ]]; then
+    cp -L "$SCRIPT_DIR/$RELEASE_NAME" "$zip"
+  elif (( ! REMOTE_ONLY )) && [[ -f "$SCRIPT_DIR/程序/$RELEASE_NAME.part-aa" || -f "$SCRIPT_DIR/$RELEASE_NAME.part-aa" ]]; then
     local parts_dir="$SCRIPT_DIR/程序"
     [[ -f "$parts_dir/$RELEASE_NAME.part-aa" ]] || parts_dir="$SCRIPT_DIR"
     log "使用本地分卷：$parts_dir"
@@ -282,25 +307,27 @@ wait_healthy() { # 最多等 180 秒
 admin_probe() {
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'X-Guardian: 1' http://127.0.0.1:40001/api/status 2>/dev/null || true)"
-  [[ -n "$code" && "$code" != "000" ]] && ok "管理接口已响应（HTTP $code）" || warn "管理接口暂未响应，可稍后重试或查看日志"
+  [[ "$code" == 200 ]] || { warn "管理接口检查失败 HTTP $code"; return 1; }
+  ok "管理接口正常"
 }
 
-#--------------------------------- 回滚（仅升级） ---------------------------------
 rollback() {
-  trap - ERR
-  ROLLBACK_ARMED=0
-  warn "正在回滚到旧版本（data 数据目录不受影响）…"
-  if docker image inspect "$PREV_IMAGE_TAG" >/dev/null 2>&1; then
-    docker tag "$PREV_IMAGE_TAG" "$IMAGE_TAG" || true
+  warn "正在恢复 $SNAP"
+  (cd "$APP_DIR" && docker compose stop) || return 1
+  if [[ -e "$SNAP/started" ]]; then
+    mkdir "$SNAP/recovered" || return 1
+    tar -xpf "$SNAP/data.tar" -C "$SNAP/recovered" || return 1
+    mv "$APP_DIR/data" "$SNAP/failed-data" || return 1
+    mv "$SNAP/recovered/data" "$APP_DIR/data" || return 1
+    cp -a "$SNAP/recovered/.env" "$APP_DIR/.env" || return 1
   fi
-  if [[ -d "$PREV_DIR" ]]; then
-    copy_prog "$PREV_DIR" "$APP_DIR"
-  fi
-  (cd "$APP_DIR" && docker compose up -d --no-build) || true
-  if wait_healthy; then ok "回滚完成，旧版本已恢复运行"; else warn "回滚后仍未就绪，请查看：cd $APP_DIR && sudo docker compose logs --tail=100 guardian"; fi
+  tar -xpf "$SNAP/app.tar" -C "$APP_DIR" || return 1
+  docker tag "$PREV_IMAGE_TAG" "$IMAGE_TAG" || return 1
+  (cd "$APP_DIR" && docker compose up -d --no-build --force-recreate) || return 1
+  wait_healthy && admin_probe || return 1
+  rm -f "$INSTALL_DIR/.upgrade-pending" || return 1
 }
 
-#--------------------------------- 全新安装 ---------------------------------
 ask_emby_url() {
   local url="$EMBY_URL_ARG"
   while [[ -z "$url" ]]; do
@@ -318,15 +345,15 @@ ask_emby_url() {
 do_install() {
   ensure_deps
   ensure_docker
-  port_precheck
+  if [[ ! -f "$APP_DIR/.installing" ]]; then port_precheck; fi
   mkdir -p "$INSTALL_DIR"
   disk_check
   fetch_release
-  [[ -e "$APP_DIR/compose.yaml" ]] && die "$APP_DIR 已存在程序文件；如需升级请用 --upgrade"
-  copy_prog "$STAGING/guardian" "$APP_DIR"
-  ok "程序文件已就位：$APP_DIR"
-
-  ask_emby_url
+  if [[ -s "$APP_DIR/.env" ]]; then
+    warn "继续安装，保留原有 .env 和数据"
+  else
+    ask_emby_url
+  fi
   # 默认按「无 HTTPS、走 SSH 隧道」配置（SECURE_COOKIE=0），避免 HTTP 下登录 Cookie 失效；
   # --yes 非交互时不问 HTTPS，直接取安全默认
   local cookie=0
@@ -336,9 +363,12 @@ do_install() {
     warn "已按 HTTP+SSH 隧道方式配置（SECURE_COOKIE=0）。40001 仅本机监听，切勿对公网开放；配好 HTTPS 后请改回 1"
   fi
 
-  if [[ ! -f "$APP_DIR/.env" ]]; then
-    printf 'EMBY_URL=%s\nSECURE_COOKIE=%s\n' "$EMBY_URL_ARG" "$cookie" > "$APP_DIR/.env"
-    chmod 600 "$APP_DIR/.env"
+  mkdir -p "$APP_DIR"
+  touch "$APP_DIR/.installing"
+  copy_prog "$STAGING/guardian" "$APP_DIR"
+  if [[ ! -s "$APP_DIR/.env" ]]; then
+    printf 'EMBY_URL=%s\nSECURE_COOKIE=%s\n' "$EMBY_URL_ARG" "$cookie" > "$STAGING/env"
+    mv "$STAGING/env" "$APP_DIR/.env"
   fi
   (cd "$APP_DIR" && mkdir -p data ssd-a ssd-b)
 
@@ -350,7 +380,8 @@ do_install() {
   admin_probe
 
   printf '%s\n' "$RELEASE_SHA256" > "$APP_DIR/.release-sha256"
-  if [[ -n "$SCRIPT_SRC" && -f "$SCRIPT_SRC" && "$SCRIPT_SRC" != "$INSTALL_DIR/install.sh" ]]; then
+  rm -f "$APP_DIR/.installing"
+  if [[ -n "$SCRIPT_SRC" && -f "$SCRIPT_SRC" && ! "$SCRIPT_SRC" -ef "$INSTALL_DIR/install.sh" ]]; then
     cp -a "$SCRIPT_SRC" "$INSTALL_DIR/install.sh"
     chmod 0755 "$INSTALL_DIR/install.sh"
   fi
@@ -364,7 +395,7 @@ print_install_info() {
   boot="$(cat "$APP_DIR/data/bootstrap" 2>/dev/null || true)"
   echo
   ok "Guardian 安装完成！"
-  echo "  程序目录：$APP_DIR    数据目录：$APP_DIR/data（升级绝不触碰）"
+  echo "  程序目录：$APP_DIR    数据目录：$APP_DIR/data"
   echo
   if [[ -n "$boot" ]]; then
     echo "  ★ 首次引导码（创建管理员时必填，请保存）："
@@ -395,9 +426,7 @@ do_upgrade() {
   [[ -f "$APP_DIR/compose.yaml" ]] || die "未检测到已安装（$APP_DIR），去掉 --upgrade 执行全新安装"
   ensure_deps
   ensure_docker
-  disk_check
-  fetch_release
-
+  resolve_version
   local installed_sha=""
   [[ -f "$APP_DIR/.release-sha256" ]] && installed_sha="$(cat "$APP_DIR/.release-sha256")"
   if [[ "$installed_sha" == "$RELEASE_SHA256" ]] && (( ! FORCE )); then
@@ -409,49 +438,50 @@ do_upgrade() {
     ask "确认升级到新发行版？（先自动备份数据，失败自动回滚）" "Y" || { log "已取消，未做任何改动"; exit 0; }
   fi
 
-  log "备份当前数据（会短暂停机）…"
-  (cd "$APP_DIR" && bash manage.sh backup)
-  ok "数据备份完成：$APP_DIR/backups/"
-
-  log "保留旧版程序与镜像用于回滚…"
-  mkdir -p "$PREV_DIR"
-  copy_prog "$APP_DIR" "$PREV_DIR"
-  if docker image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
-    docker tag "$IMAGE_TAG" "$PREV_IMAGE_TAG"
-  fi
-
+  [[ -f "$APP_DIR/data/pg/PG_VERSION" && "$(cat "$APP_DIR/data/pg/PG_VERSION")" == 17 && -f "$APP_DIR/.env" && ! -L "$APP_DIR/data" && ! -L "$APP_DIR/.env" ]] || die "请检查数据目录、PostgreSQL 主版本与 .env"
+  disk_check
+  fetch_release
+  mkdir -p "$APP_DIR/backups"
+  SNAP="$(mktemp -d "$APP_DIR/backups/upgrade-XXXXXXXX")"
+  local used free
+  used="$(du -sk "$APP_DIR/data" | cut -f1)"
+  free="$(df -Pk "$APP_DIR" | awk 'NR==2{print $4}')"
+  (( free > 2*used + 1048576 )) || die "快照与恢复空间不足"
+  tar -C "$APP_DIR" --exclude=./data --exclude=./backups --exclude='./ssd-*' -cf "$SNAP/app.tar" .
+  docker tag "$IMAGE_TAG" "$PREV_IMAGE_TAG"
+  printf '%s\n' "$SNAP" > "$INSTALL_DIR/.upgrade-pending"
   ROLLBACK_ARMED=1
+  (cd "$APP_DIR" && docker compose stop)
+  tar -C "$APP_DIR" -cf "$SNAP/data.tar" data .env
+  tar -C "$APP_DIR" --compare -f "$SNAP/data.tar"
   copy_prog "$STAGING/guardian" "$APP_DIR"
-  log "加载新镜像…"
   docker load -i "$APP_DIR/guardian-amd64.tar.gz"
-  log "重启容器…"
+  touch "$SNAP/started"
   compose_up
-  if ! wait_healthy; then
-    rollback
-    die "升级失败，已自动回滚旧版本（数据未触碰）"
-  fi
+  wait_healthy
   admin_probe
-  ROLLBACK_ARMED=0
-
   printf '%s\n' "$RELEASE_SHA256" > "$APP_DIR/.release-sha256"
-  docker rmi "$PREV_IMAGE_TAG" >/dev/null 2>&1 || true
-  ok "升级完成！数据目录 $APP_DIR/data 未做任何改动"
-  echo "  旧版程序备份保留在 $PREV_DIR（确认新版稳定后可自行删除）"
-  echo "  如需手动回滚：cd $APP_DIR && sudo docker load -i $PREV_DIR/guardian-amd64.tar.gz && sudo bash manage.sh restore backups/最新备份.tgz"
+  rm "$INSTALL_DIR/.upgrade-pending"
+  ROLLBACK_ARMED=0
+  ok "升级成功，升级前快照保存在 $SNAP"
 }
 
 #--------------------------------- 主流程 ---------------------------------
 main() {
   check_env
+  mkdir -p "$INSTALL_DIR"
+  exec 9>"$INSTALL_DIR/.installer.lock"
+  flock -n 9 || die "已有安装或升级正在运行"
+  [[ ! -f "$INSTALL_DIR/.upgrade-pending" ]] || die "上次升级中断，请先检查 .upgrade-pending 指向的快照"
   echo "============================================================"
   echo " Guardian 2.0 一键安装/升级（Linux + Docker）"
   echo " 安装目录：$INSTALL_DIR    架构：x86_64（linux/amd64 镜像）"
   echo " 管理端口：127.0.0.1:40001    媒体端口：127.0.0.1:40000"
   echo "============================================================"
   local installed=0
-  [[ -f "$APP_DIR/compose.yaml" && -f "$APP_DIR/manage.sh" ]] && installed=1
+  if [[ -s "$APP_DIR/.release-sha256" || ( ! -f "$APP_DIR/.installing" && -s "$APP_DIR/data/pg/PG_VERSION" ) ]]; then installed=1; fi
   if (( installed )); then
-    if (( UPGRADE )) || ask "检测到已安装（$APP_DIR）。是否升级？（先备份，失败自动回滚，数据不动）" "N"; then
+    if (( UPGRADE )) || ask "检测到已安装（$APP_DIR）。是否升级？（先备份，失败自动回滚，恢复快照）" "N"; then
       do_upgrade
     else
       log "已取消，未做任何改动。常用命令见：cd $APP_DIR && sudo docker compose ps"

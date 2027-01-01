@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# 合并 Guardian 公开发行包分卷并校验 SHA256。
-# 用法：在任意位置执行 bash merge-release.sh（脚本自动定位到自身所在目录）。
 set -euo pipefail
 cd "$(dirname "$0")"
-
-OUT="Guardian-2.0-release.zip"
-EXPECTED="9a8b65a1d3024581ed3701f042396763e85ee42eb88d5c52a1405ac6a3bc2e7f"
-
-if [ -f "$OUT" ]; then
-  echo "已存在 $OUT，跳过合并，直接校验。"
-else
-  cat Guardian-2.0-release.zip.part-* > "$OUT"
-  echo "合并完成：$OUT"
-fi
-
-echo "$EXPECTED  $OUT" | sha256sum -c -
+read -r version size hash pg schema < ../release.txt
+out=Guardian-2.0-release.zip
+verify(){
+  [[ "$(wc -c < "$1" | tr -d ' ')" == "$size" ]] || return 1
+  if command -v sha256sum >/dev/null; then
+    printf '%s  %s\n' "$hash" "$1" | sha256sum -c -
+  else
+    printf '%s  %s\n' "$hash" "$1" | shasum -a 256 -c -
+  fi
+}
+if [[ -f "$out" ]] && verify "$out"; then exit 0; fi
+tmp=$(mktemp "./.merge-XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat "$out".part-{aa,ab,ac,ad,ae} > "$tmp"
+verify "$tmp" || { echo "分卷校验失败，已保留原文件" >&2; exit 1; }
+mv "$tmp" "$out"
+echo "已生成 $out"

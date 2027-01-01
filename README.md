@@ -13,12 +13,22 @@ curl -fsSL -o install.sh https://raw.githubusercontent.com/JackLeiMinerProxy/Gua
 sudo bash install.sh
 ```
 
-脚本自动完成：安装 Docker/Compose（如缺）→ 下载发行包分卷并合并校验（SHA256 内置）→ 解压到 `/opt/guardian` → 询问 Emby 地址 → 离线加载镜像启动 → 健康检查 → 打印首次引导码与 SSH 隧道访问方法。国内服务器可加 `--aliyun` 用阿里云镜像安装 Docker。
+脚本自动完成：安装 Docker/Compose（如缺）→ 下载发行包分卷并合并校验（SHA256 内置）→ 询问 Emby 地址 → 写入 `/opt/guardian` → 离线加载镜像启动 → 健康检查 → 打印首次引导码与 SSH 隧道访问方法。国内服务器可加 `--aliyun` 用阿里云镜像安装 Docker。
 
-- 已安装时再次运行会询问是否升级：先自动备份数据，失败自动回滚，`data` 数据目录绝不触碰；也可直接 `sudo bash install.sh --upgrade`。
+- 已安装时再次运行会询问是否升级：停止服务并校验快照，启动失败时尝试恢复快照及旧镜像；也可直接 `sudo bash install.sh --upgrade`。
 - 非交互安装：`sudo bash install.sh --yes --emby-url http://host.docker.internal:8096`。
 - 离线安装：把发行包放到服务器后 `sudo bash install.sh --zip /路径/Guardian-2.0-release.zip`。
 - `sudo bash install.sh --help` 查看全部参数。
+
+## 升级与失败恢复
+
+旧安装器用户请先重新下载仓库首页的 install.sh，然后执行 `sudo bash install.sh --upgrade`。自定义目录需要继续传入相同的 `--dir`。在线升级读取 release.txt，按顺序记录版本、字节数、SHA256、PostgreSQL 主版本、数据库兼容代号。当前仅接受 17 和代号 1，继续使用五分卷及 guardian:2.0-local。清单和分卷来自同一仓库，校验不能替代独立签名。离线升级需使用对应版本的脚本并加 `--zip`，请勿用旧包降级。
+
+首次安装中断可重新运行原命令，已有 .env 会保留。升级前请暂停外部流量，另存完整备份，确认磁盘空间充足。升级期间会停机。失败恢复会把新版本写入的数据移至快照目录 failed-data，恢复升级前的数据。请在验证通过后再开放流量。
+
+若断电或恢复失败，检查安装根目录 .upgrade-pending 中记录的快照目录。先隔离流量，停止服务，保留当前数据副本。在空目录分别解开 app.tar 和 data.tar，核对 .env、挂载与权限，加载旧镜像后在隔离环境验证数据库和登录。确认原服务恢复后再移除标记。请勿将这两个归档直接交给 manage.sh restore。
+
+[更新记录](CHANGELOG.md) · [使用许可](LICENSE) · [安全反馈](SECURITY.md) · [第三方组件](THIRD_PARTY.md)
 
 ## 目录结构
 
@@ -47,8 +57,7 @@ certutil -hashfile Guardian-2.0-release.zip SHA256
 发行包 SHA256：
 
 ```
-9a8b65a1d3024581ed3701f042396763e85ee42eb88d5c52a1405ac6a3bc2e7f
-```
+9a8b65a1d3024581ed3701f042396763e85ee42eb88d5c52a1405ac6a3bc2e7f```
 
 `SHA256SUMS`（仓库根目录）列出全部入库交付文件的指纹，可用 `sha256sum -c SHA256SUMS` 核对（发行包一行需先合并）。
 
