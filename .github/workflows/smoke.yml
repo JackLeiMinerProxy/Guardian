@@ -77,6 +77,18 @@ jobs:
           done
           api "$url/risk" | jq -e '(.logs|length)>=3 and (.revisions|length)>=1'
           api -d @"$RUNNER_TEMP/safe" "$url/protection" >/dev/null
+          api "$url/config" | jq -e '.V3.LogMB==500 and .V3.LogLevel=="info"'
+          api -d "$(jq '.customOn=true | .customAPI="/Example/One"' "$RUNNER_TEMP/safe")" "$url/protection" >/dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:40000/emby/EXAMPLE//one/?api_key=privateDummy')" = 404
+          sleep 2
+          api "$url/journal" | jq -e 'any(.rows[]; .Module=="自定义接口拦截" and .Status==404)'
+          curl -fsS -b "$RUNNER_TEMP/cookie" -G --data-urlencode "module=自定义接口拦截" "$url/journal?export=1" > "$RUNNER_TEMP/module.jsonl"
+          jq -es 'length>0 and all(.[];.Module=="自定义接口拦截")' "$RUNNER_TEMP/module.jsonl"
+          api "$url/journal?export=1" > "$RUNNER_TEMP/all.jsonl"
+          jq -es 'any(.[];.Module=="系统管理")' "$RUNNER_TEMP/all.jsonl"
+          ! grep -q privateDummy "$RUNNER_TEMP/all.jsonl"
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$url/journal?export=1")" = 401
+          api -d @"$RUNNER_TEMP/safe" "$url/protection" >/dev/null
           hb(){ curl -s -o /dev/null -w '%{http_code}' -d "$1" -H 'Authorization: MediaBrowser Token="mock"' -H 'User-Agent: Infuse-Direct' http://127.0.0.1:40000/Sessions/Playing/Progress; }
           test "$(hb '{"PositionTicks":100000000}')" != 204
           test "$(hb '{"PositionTicks":110000000}')" = 204
@@ -125,7 +137,7 @@ jobs:
            await call('Page.reload');await sleep(1500)
            for(const width of [1440,390]){
              await call('Emulation.setDeviceMetricsOverride',{width,height:900,mobile:false,deviceScaleFactor:1})
-             for(const page of ['运行总览','播放进度频率防护','删除播放记录防护','图片防护','恶意探针防护','专项防护','漏洞规则库','播放与下载','多设备同时播放限制','Emby 服务器']){
+             for(const page of ['运行总览','播放进度频率防护','删除播放记录防护','图片防护','恶意探针防护','专项防护','漏洞规则库','播放与下载','多设备同时播放限制','Emby 服务器','自定义接口拦截','日志中心']){
               await ev(`[...document.querySelectorAll('aside button')].find(x=>x.textContent.trim()==='${page}').click()`)
               await sleep(300)
               let a=await ev(`[document.querySelector('h1')?.innerText,document.body.scrollWidth,document.querySelectorAll('section').length,document.querySelector('.version')?.textContent]`)
