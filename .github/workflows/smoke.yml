@@ -67,6 +67,16 @@ jobs:
           api(){ curl -fsS -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" "$@"; }
           api "$url/account" | jq -e '.name=="tester"'
           api "$url/protection" | jq -e '.interval==30'
+          api "$url/v3" | jq -e '.devices==0 and (.bans|length)==0'
+          api "$url/config" | jq -e '.V3.Max==4 and .V3.Seconds==180 and .V3.Multi==false'
+          api "$url/risk" | jq -e '(.library | length)>=14'
+          api "$url/protection" > "$RUNNER_TEMP/safe"
+          api -d "$(jq '.connect=true | .sub=true | .files=true' "$RUNNER_TEMP/safe")" "$url/protection" >/dev/null
+          for p in /emby/Connect/Exchange /api/danmu/13/raw /.env.production; do
+            test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:40000$p")" = 404
+          done
+          api "$url/risk" | jq -e '(.logs|length)>=3 and (.revisions|length)>=1'
+          api -d @"$RUNNER_TEMP/safe" "$url/protection" >/dev/null
           hb(){ curl -s -o /dev/null -w '%{http_code}' -d "$1" -H 'Authorization: MediaBrowser Token="mock"' -H 'User-Agent: Infuse-Direct' http://127.0.0.1:40000/Sessions/Playing/Progress; }
           test "$(hb '{"PositionTicks":100000000}')" != 204
           test "$(hb '{"PositionTicks":110000000}')" = 204
@@ -115,7 +125,7 @@ jobs:
            await call('Page.reload');await sleep(1500)
            for(const width of [1440,390]){
              await call('Emulation.setDeviceMetricsOverride',{width,height:900,mobile:false,deviceScaleFactor:1})
-             for(const page of ['运行总览','播放进度频率防护','删除播放记录防护','图片防护']){
+             for(const page of ['运行总览','播放进度频率防护','删除播放记录防护','图片防护','恶意探针防护','专项防护','漏洞规则库','播放与下载','多设备同时播放限制','Emby 服务器']){
               await ev(`[...document.querySelectorAll('aside button')].find(x=>x.textContent.trim()==='${page}').click()`)
               await sleep(300)
               let a=await ev(`[document.querySelector('h1')?.innerText,document.body.scrollWidth,document.querySelectorAll('section').length,document.querySelector('.version')?.textContent]`)
