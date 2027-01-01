@@ -4,6 +4,14 @@ Emby 防护网关 · Linux AMD64 上机候选版。单镜像单容器：PostgreS
 
 本仓库公开提供**发行版安装包与文档**，方便任意设备拉取安装；**源码闭源，不随仓库分发**。发行包只含离线镜像、已构建程序、安装/编排脚本与运维文档，不含任何源码、构建脚本与测试代码（含源码的完整交付包由作者另行私有保管）。
 
+## 下载与测试
+
+[下载 v2.0.0-beta.1](https://github.com/JackLeiMinerProxy/Guardian/releases/tag/v2.0.0-beta.1) · [发行校验记录](https://github.com/JackLeiMinerProxy/Guardian/actions/runs/53108091123) · [Docker 测试记录](https://github.com/JackLeiMinerProxy/Guardian/actions/runs/53108161300)
+
+离线部署请选择 Guardian-2.0-release.zip、对应的 .sha256 文件和 install.sh。请在同一目录执行 `sha256sum -c Guardian-2.0-release.zip.sha256`，并预装 Docker、Compose 及脚本依赖。
+
+2027-01-01 补充验收：GitHub 托管 Linux 环境完成五分卷合并、校验、空卷安装、管理接口数据库查询和容器重启，引导码保持一致。此前 MD/TASKS.md 记录的是打包时的状态。真实 Emby 播放、生产库恢复及千路持续压测仍待现场验证。
+
 ## 一键安装（推荐，Linux + Docker）
 
 在 Ubuntu/Debian x86_64 服务器上执行（两条命令分开运行，或用 `&&` 连成一行）：
