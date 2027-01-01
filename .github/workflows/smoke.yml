@@ -27,6 +27,10 @@ jobs:
             exit 1
           }
           sudo test -s /opt/guardian/guardian/data/bootstrap
+          cid=$(sudo bash -c "cd /opt/guardian/guardian && docker compose ps -q guardian")
+          expected=$(awk '/^Go 核心 SHA256/{print $NF}' release-notes.md)
+          actual=$(docker exec -u nobody "$cid" bash -c 'for f in /proc/[0-9]*/exe; do if [[ "$(readlink "$f")" == /app/guardian ]];then sha256sum "$f";fi;done' | cut -d' ' -f1)
+          test "$actual" = "$expected"
           curl -fsS -H 'X-Guardian: 1' http://127.0.0.1:40001/api/status | jq -e '.exists == false'
       - name: 重启与数据持久化
         run: |
