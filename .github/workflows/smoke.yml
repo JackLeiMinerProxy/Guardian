@@ -1,7 +1,7 @@
 name: Guardian Docker smoke test
 on:
   push:
-    branches: [main, installer-v3-check]
+    branches: [main, guardian-v01-qa]
     paths: ['install.sh', 'release.txt', '.github/workflows/smoke.yml']
   workflow_dispatch:
 permissions:
@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo bash install.sh --yes --zip "$PWD/程序/Guardian-2.0-release.zip" --cache /mnt/guardian-check > "$RUNNER_TEMP/install.log" 2>&1 || {
-            tail -20 "$RUNNER_TEMP/install.log"
+            grep -vE "[0-9a-f]{32}" "$RUNNER_TEMP/install.log" |tail -20
             exit 1
           }
           sudo test -s /opt/guardian/guardian/data/bootstrap
@@ -48,8 +48,25 @@ jobs:
           python3 -m http.server 8096 --directory "$RUNNER_TEMP/www" &
           curl -fsS -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" -d '{"url":"http://host.docker.internal:8096"}' "$url/origin"
           curl -fsS --retry 4 --retry-all-errors http://127.0.0.1:40000/ | grep proxytest
+          api(){ curl -fsS -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" "$@"; }
+          api "$url/account" | jq -e '.name=="tester"'
+          api "$url/protection" | jq -e '.interval==30'
+          hb(){ curl -s -o /dev/null -w '%{http_code}' -d "$1" -H 'Authorization: MediaBrowser Token="mock"' -H 'User-Agent: Infuse-Direct' http://127.0.0.1:40000/Sessions/Playing/Progress; }
+          test "$(hb '{"PositionTicks":100000000}')" != 204
+          test "$(hb '{"PositionTicks":110000000}')" = 204
+          test "$(hb '{"IsPaused":true}')" != 204
+          for n in {1..10}; do curl -s -o /dev/null http://127.0.0.1:40000/Users/123/Items/$n/HideFromResume; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:40000/emby/Users/123/Items/99/HideFromResume?Hide=false)" = 200
+          api "$url/dashboard" | jq -e '.beats==1 and .personal==1'
+          api -d '{"name":"updated","old":"offline-Example-12345","new":"changed-secret-tester"}' "$url/account"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" "$url/account")" = 401
+          curl -fsS -H 'X-Guardian: 1' -d '{"Name":"updated","Password":"changed-secret-tester"}' "$url/login" >/dev/null
           sudo bash install.sh --upgrade --force --zip "$PWD/程序/Guardian-2.0-release.zip"
           sudo bash install.sh --rollback --yes
           curl -fsS http://127.0.0.1:40000/ | grep proxytest
           sudo bash install.sh --uninstall --yes
           sudo bash install.sh --start
+          sudo touch /mnt/guardian-check/keep
+          printf 'DELETE\n' | sudo script -qec 'bash install.sh --purge' /dev/null
+          sudo test -f /mnt/guardian-check/keep
+          sudo test ! -e /opt/guardian/guardian/data
