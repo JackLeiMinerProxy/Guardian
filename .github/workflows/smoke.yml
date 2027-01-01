@@ -1,8 +1,9 @@
 name: Guardian Docker smoke test
 on:
   push:
-    branches: [main, guardian-v01-qa]
+    branches: [guardian-v01-qa]
     paths: ['install.sh', 'release.txt', '.github/workflows/smoke.yml']
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,6 +27,10 @@ jobs:
             exit 1
           }
           sudo test -s /opt/guardian/guardian/data/bootstrap
+          cid=$(sudo bash -c "cd /opt/guardian/guardian && docker compose ps -q guardian")
+          expected=$(awk '/^Go 核心 SHA256/{print $NF}' release-notes.md)
+          actual=$(docker exec -u nobody "$cid" bash -c 'for f in /proc/[0-9]*/exe; do if [[ "$(readlink "$f")" == /app/guardian ]];then sha256sum "$f";fi;done' | cut -d' ' -f1)
+          test "$actual" = "$expected"
           curl -fsS -H 'X-Guardian: 1' http://127.0.0.1:40001/api/status | jq -e '.exists == false'
       - name: 重启与数据持久化
         run: |
@@ -115,7 +120,7 @@ jobs:
               await sleep(300)
               let a=await ev(`[document.querySelector('h1')?.innerText,document.body.scrollWidth,document.querySelectorAll('section').length,document.querySelector('.version')?.textContent]`)
               console.log(width,a)
-              if(!a||a[0]!==page||a[1]>width+1||!a[2]||a[3]!=='v0.1')throw Error('UI')
+              if(!a||a[0]!==page||a[1]>width+1||!a[2]||!/^v[0-9]+[.][0-9]$/.test(a[3]))throw Error('UI')
              }
            }
            ws.close()
@@ -152,7 +157,7 @@ jobs:
           sudo bash install.sh --upgrade --zip "$zip"
           test "$before" = "$(sudo sha256sum /mnt/old/guardian/data/bootstrap)"
           sudo grep -qx 'http://host.docker.internal:8096' /mnt/old/guardian/data/route/url
-          sudo grep -qx 01 /mnt/old/guardian/.installer-version
+          sudo grep -Eq "^[0-9]{2,}$" /mnt/old/guardian/.installer-version
           sudo bash install.sh --rollback --yes
           sudo grep -qx 3 /mnt/old/guardian/.installer-version
           test "$before" = "$(sudo sha256sum /mnt/old/guardian/data/bootstrap)"

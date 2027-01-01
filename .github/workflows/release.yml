@@ -1,19 +1,38 @@
-name: Guardian candidate
+name: Guardian release
 on:
   push:
     branches: [main]
-    paths: ['release.txt', '.github/workflows/release.yml']
+
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/smoke.yml
   publish:
+    needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          fetch-depth: 0
+      - name: 按主线提交序号生成版本
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          n=$(git rev-list --first-parent --count --invert-grep --grep='^chore(version):' 147271efedd01272e84c4ad64a3e38acbc91a850..HEAD)
+          python3 .github/version.py "$n"
+          bash -n install.sh
+          if ! git diff --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add install.sh release.txt SHA256SUMS
+            git commit -m "chore(version): v$(cut -d' ' -f1 release.txt)"
+            git push origin HEAD:main
+          fi
       - name: 校验发行文件
         run: |
           set -euo pipefail
@@ -25,11 +44,11 @@ jobs:
           if grep -Ei '(^|/)(src|[.]git|[.]env|Dockerfile|go[.]mod)(/|$)|[.](go|vue|tsx?|map|pem|key)$' "$RUNNER_TEMP/files"; then exit 1; fi
           cd 程序
           sha256sum Guardian-2.0-release.zip > Guardian-2.0-release.zip.sha256
-      - name: 发布测试版
+      - name: 发布正式版
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           read -r version rest < release.txt
           [[ "$version" =~ ^[0-9]+[.][0-9]$ ]]
-          gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Guardian $version" --notes-file release-notes.md 程序/Guardian-2.0-release.zip 程序/Guardian-2.0-release.zip.sha256 install.sh
+          gh release create "v$version" --target "$(git rev-parse HEAD)" --latest --title "Guardian v$version" --notes-file release-notes.md 程序/Guardian-2.0-release.zip 程序/Guardian-2.0-release.zip.sha256 install.sh
