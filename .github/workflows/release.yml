@@ -31,5 +31,5 @@ jobs:
         run: |
           set -euo pipefail
           read -r version rest < release.txt
-          [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$ ]]
-          gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Guardian $version" --notes-file CHANGELOG.md 程序/Guardian-2.0-release.zip 程序/Guardian-2.0-release.zip.sha256 install.sh
+          [[ "$version" =~ ^[0-9]+[.][0-9]$ ]]
+          gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Guardian $version" --notes-file release-notes.md 程序/Guardian-2.0-release.zip 程序/Guardian-2.0-release.zip.sha256 install.sh

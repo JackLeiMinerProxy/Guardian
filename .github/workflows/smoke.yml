@@ -93,8 +93,8 @@ jobs:
           test "$(paste -sd, "$RUNNER_TEMP/codes")" = 200,204,200,200
           test "$(curl -s -o /dev/null -w '%{http_code}' -d '{"EventName":"Pause"}' "$base/emby/Sessions/Playing/Progress?api_key=other")" = 200
           test "$(curl -s -o /dev/null -w '%{http_code}' -d '{}' "$base/emby/Sessions/Playing/Progress")" = 200
-          google-chrome --headless --no-sandbox --remote-debugging-port=9222 --user-data-dir="$RUNNER_TEMP/browser" about:blank > /dev/null 2>&1 &
-          sleep 2
+          google-chrome --headless=new --disable-dev-shm-usage --no-first-run --no-default-browser-check --no-sandbox --remote-debugging-port=9222 --user-data-dir="$RUNNER_TEMP/browser" about:blank > /dev/null 2>&1 &
+          curl --retry 25 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:9222/json/version >/dev/null
           node <<'JS'
           (async()=>{
            const t=(await (await fetch("http://127.0.0.1:9222/json/list")).json()).find(t=>t.type==='page')
@@ -133,3 +133,26 @@ jobs:
           printf 'DELETE\n' | sudo script -qec 'bash install.sh --purge' /dev/null
           sudo test -f /mnt/guardian-check/keep
           sudo test ! -e /opt/guardian/guardian/data
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 验证 Beta 2 升级、回滚及数据保留
+        run: |
+          set -euo pipefail
+          bash 程序/merge-release.sh
+          git show 147271efedd01272e84c4ad64a3e38acbc91a850:install.sh > "$RUNNER_TEMP/old.sh"
+          zip="$PWD/程序/Guardian-2.0-release.zip"
+          sudo bash "$RUNNER_TEMP/old.sh" --yes --dir /mnt/old --emby-url http://host.docker.internal:8096 --zip "$zip" >/dev/null
+          before=$(sudo sha256sum /mnt/old/guardian/data/bootstrap)
+          sudo bash install.sh --upgrade --zip "$zip"
+          test "$before" = "$(sudo sha256sum /mnt/old/guardian/data/bootstrap)"
+          sudo grep -qx 'http://host.docker.internal:8096' /mnt/old/guardian/data/route/url
+          sudo grep -qx 01 /mnt/old/guardian/.installer-version
+          sudo bash install.sh --rollback --yes
+          sudo grep -qx 3 /mnt/old/guardian/.installer-version
+          test "$before" = "$(sudo sha256sum /mnt/old/guardian/data/bootstrap)"
