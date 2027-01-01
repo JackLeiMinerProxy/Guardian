@@ -36,7 +36,7 @@ curl -fsSL -o install.sh https://raw.githubusercontent.com/JackLeiMinerProxy/Gua
 
 ## 离线安装与恢复
 
-[基础离线包](https://github.com/JackLeiMinerProxy/Guardian/releases/tag/v2.0.0-beta.1) 使用 Guardian-2.0-release.zip，须配合 [当前安装器](https://github.com/JackLeiMinerProxy/Guardian/raw/refs/heads/main/install.sh)。预装 Docker Compose、curl、tar、unzip 和 coreutils，执行 sudo bash install.sh --install --zip /绝对路径/Guardian-2.0-release.zip。也可克隆后运行 bash 程序/merge-release.sh 并在根目录运行 sha256sum -c SHA256SUMS。
+[基础离线包](https://github.com/JackLeiMinerProxy/Guardian/releases/tag/v2.0.0-beta.2) 使用 Guardian-2.0-release.zip，须配合 [当前安装器](https://github.com/JackLeiMinerProxy/Guardian/raw/refs/heads/main/install.sh)。预装 Docker Compose、curl、tar、unzip 和 coreutils，执行 sudo bash install.sh --install --zip /绝对路径/Guardian-2.0-release.zip。也可克隆后运行 bash 程序/merge-release.sh 并在根目录运行 sha256sum -c SHA256SUMS。
 
 升级前暂停流量并另存异机备份。回滚不合并新数据。异常断电后请检查安装根目录 .upgrade-pending 指向的快照，保留当前目录副本，在隔离环境验证 app.tar 和 data.tar 后再恢复。程序目录 backups 下的文件包含秘密信息，切勿公开。
 
