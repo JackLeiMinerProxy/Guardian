@@ -5,7 +5,7 @@
 # --aliyun 使用阿里云安装 Docker   --force 强制重装同版
 set -Eeuo pipefail
 umask 077
-GUARDIAN_VERSION=0.3
+GUARDIAN_VERSION=0.4
 
 #--------------------------------- 常量与默认值 ---------------------------------
 REPO_RAW="https://raw.githubusercontent.com/JackLeiMinerProxy/Guardian/main"
@@ -103883,7 +103883,7 @@ show(){
   if grep -q '^BIND_IP=127' "$APP_DIR/.env"; then ip=127.0.0.1; fi
   echo "管理后台 http://$ip:40001   媒体入口 http://$ip:40000"
   echo "Guardian v$GUARDIAN_VERSION"
-  echo "运行总览可设置或清空 Emby 地址。管理菜单：sudo bash $INSTALL_DIR/install.sh"
+  echo "系统配置 → Emby 服务器可设置或清空地址。管理菜单：sudo bash $INSTALL_DIR/install.sh"
   warn "HTTP 明文传输，请限制管理端来源，公网建议使用 HTTPS。"
 }
 do_install(){
@@ -103982,6 +103982,43 @@ print_boot(){
     printf '\n\033[1;33m首次引导码（仅用于创建管理员，请勿转发）\n%s\033[0m\n' "$(cat "$APP_DIR/data/bootstrap")"
   fi
 }
+# 只清理 Compose 创建的空占位目录。rmdir 不会跟随符号链接或删除文件。
+clean_placeholder(){
+  if [[ -d "$APP_DIR/empty-logs" && ! -L "$APP_DIR/empty-logs" ]]; then
+    rmdir -- "$APP_DIR/empty-logs" 2>/dev/null || :
+  fi
+}
+list_remains(){
+  local entry n=0
+  warn "保留 $APP_DIR 中的文件或目录（最多显示 20 项）："
+  find "$APP_DIR" -mindepth 1 -maxdepth 1 -printf '%f\0' |
+    while IFS= read -r -d '' entry; do
+      n=$((${n:-0}+1))
+      if (( n<=20 )); then printf '  %q\n' "$entry"; fi
+    done
+}
+check_install_dir(){
+  local key target mounts
+  [[ -e "$APP_DIR" ]] || return 0
+  [[ -d "$APP_DIR" && ! -L "$APP_DIR" ]] || die "程序路径不是普通目录：$APP_DIR"
+  [[ ! -e "$APP_DIR/.release-sha256" && ! -L "$APP_DIR/.release-sha256" ]] || die "已有安装，请选 2 升级或 7 恢复服务"
+  if [[ -f "$APP_DIR/.installing" && ! -L "$APP_DIR/.installing" ]]; then return 0; fi
+  for key in data .env compose.yaml manage.sh .installer-version .installing runtime; do
+    [[ ! -e "$APP_DIR/$key" && ! -L "$APP_DIR/$key" ]] || die "检测到 $APP_DIR/$key，可能有现存安装或数据，已停止覆盖。请核对目录或选择其他安装路径"
+  done
+  clean_placeholder
+  [[ -n "$(find "$APP_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]] || return 0
+  list_remains
+  (( ! ASSUME_YES )) || die "目录非空。请改用交互安装以保留并移走残留，或指定其他安装目录"
+  mounts=$(findmnt -rn -o TARGET) || die "无法检查挂载点，停止移动"
+  if printf "%s\n" "$mounts" | awk -v p="$APP_DIR" '$0==p || index($0,p"/")==1 {found=1} END{exit !found}'; then
+    die "程序目录内有挂载点，请核对后选择其他安装路径"
+  fi
+  ask "将上述目录整体移入安装根目录下的 guardian-preserved-*，保留所有内容并继续安装？" N || die "已取消，原文件未移动"
+  target=$(mktemp -d "$INSTALL_DIR/guardian-preserved-XXXXXXXX")
+  mv -T -- "$APP_DIR" "$target/guardian" || die "保留目录失败，停止安装"
+  ok "原文件保存在 $target/guardian"
+}
 purge(){
   [[ -f /etc/guardian/install-root && "$(cat /etc/guardian/install-root)" == "$INSTALL_DIR" && -f "$APP_DIR/.release-sha256" && -s "$APP_DIR/data/pg/PG_VERSION" ]] || die "无法确认安装归属，停止删除"
   local v name dir answer
@@ -104016,12 +104053,13 @@ purge(){
       rmdir backups 2>/dev/null || :
     fi
   )
-  rmdir "$APP_DIR" 2>/dev/null || warn "未识别的文件已保留"
+  clean_placeholder
+  rmdir "$APP_DIR" 2>/dev/null || list_remains
   for name in "$IMAGE_TAG" "$PREV_IMAGE_TAG";do
     if docker image inspect "$name" >/dev/null 2>&1;then docker image rm "$name" || warn "镜像仍在使用，已保留";fi
   done
   if grep -q 'Guardian 菜单安装器' "$INSTALL_DIR/install.sh" 2>/dev/null;then rm -f "$INSTALL_DIR/install.sh";fi
-  rm -f /etc/guardian/install-root "$INSTALL_DIR/.installer.lock"
+  rm -f /etc/guardian/install-root
   ok "Guardian 彻底卸载完成，挂载根目录已保留"
 }
 
@@ -104035,7 +104073,7 @@ main(){
       ACTION=1
       [[ ! -s "$INSTALL_DIR/guardian/.release-sha256" ]] || ACTION=2
     else
-      echo "Guardian  ·  当前路径 $INSTALL_DIR"
+      echo "Guardian v$GUARDIAN_VERSION  ·  当前路径 $INSTALL_DIR"
       echo "1 安装   2 升级   3 卸载（保留数据）   4 回滚   5 状态   6 开放双 HTTP 入口   7 恢复服务   8 彻底卸载（不保留数据）   0 退出"
       ACTION=$(read_tty '选择 [1]：')
       ACTION=${ACTION:-1}
@@ -104060,11 +104098,19 @@ main(){
   flock -n 9 || die "另一个操作正在运行"
   [[ ! -f "$INSTALL_DIR/.upgrade-pending" ]] || die "上次升级中断，请检查 .upgrade-pending 指向的快照"
   if [[ "$ACTION" == 1 ]]; then
-    [[ ! -s "$APP_DIR/.release-sha256" && ( ! -e "$APP_DIR" || -f "$APP_DIR/.installing" || -z "$(ls -A "$APP_DIR")" ) ]] || die "已有安装或目录非空，请选升级或恢复服务"
+    check_install_dir
     do_install
     return
   fi
-  [[ -f "$APP_DIR/compose.yaml" && -f "$APP_DIR/manage.sh" ]] || die "找不到 Guardian，请使用 --dir 指定安装根目录"
+  if [[ "$ACTION" == 8 && ! -e "$APP_DIR/compose.yaml" && ! -e "$APP_DIR/manage.sh" && ! -e "$APP_DIR/.release-sha256" && ! -e "$APP_DIR/data" && ! -e "$APP_DIR/.env" && ! -e "$APP_DIR/.installing" ]]; then
+    if [[ -d "$APP_DIR" ]]; then
+      clean_placeholder
+      if [[ -n "$(find "$APP_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then list_remains; fi
+    fi
+    ok "未检测到可卸载的 Guardian 实例，未删除其他文件。重新安装请选择 1"
+    return
+  fi
+  [[ -f "$APP_DIR/compose.yaml" && -f "$APP_DIR/manage.sh" ]] || die "找不到完整安装，请使用 --dir 核对安装根目录"
   case "$ACTION" in
     2) UPGRADE=1; do_upgrade; remember; show ;;
     3) ask "停止并移除容器和网络？保留本地文件、备份和缓存" N || exit 0

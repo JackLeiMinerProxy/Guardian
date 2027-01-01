@@ -148,6 +148,16 @@ jobs:
           printf 'DELETE\n' | sudo script -qec 'bash install.sh --purge' /dev/null
           sudo test -f /mnt/guardian-check/keep
           sudo test ! -e /opt/guardian/guardian/data
+          sudo test ! -e /opt/guardian/guardian/empty-logs
+      - name: 验证旧版卸载残留与原路径重装
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/guardian/guardian/empty-logs
+          sudo bash install.sh --install --yes --zip "$PWD/程序/Guardian-2.0-release.zip" > "$RUNNER_TEMP/reinstall.log" 2>&1
+          curl -fsS -H 'X-Guardian: 1' http://127.0.0.1:40001/api/status | jq -e '.exists == false'
+          printf 'DELETE\n' | sudo script -qec 'bash install.sh --purge' /dev/null
+          sudo test ! -e /opt/guardian/guardian
+          sudo test -f /mnt/guardian-check/keep
   migration:
     runs-on: ubuntu-latest
     timeout-minutes: 12
