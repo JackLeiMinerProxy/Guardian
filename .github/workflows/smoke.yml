@@ -1,7 +1,7 @@
 name: Guardian Docker smoke test
 on:
   push:
-    branches: [main]
+    branches: [main, installer-v3-check]
     paths: ['install.sh', 'release.txt', '.github/workflows/smoke.yml']
   workflow_dispatch:
 permissions:
@@ -21,8 +21,8 @@ jobs:
       - name: 空卷安装
         run: |
           set -euo pipefail
-          sudo bash install.sh --yes --zip "$PWD/程序/Guardian-2.0-release.zip" --emby-url http://host.docker.internal:8096 > "$RUNNER_TEMP/install.log" 2>&1 || {
-            grep -E '^\[(安装|失败|注意)\]' "$RUNNER_TEMP/install.log" | tail -10
+          sudo bash install.sh --yes --zip "$PWD/程序/Guardian-2.0-release.zip" --cache /mnt/guardian-check > "$RUNNER_TEMP/install.log" 2>&1 || {
+            tail -20 "$RUNNER_TEMP/install.log"
             exit 1
           }
           sudo test -s /opt/guardian/guardian/data/bootstrap
@@ -34,3 +34,22 @@ jobs:
           sudo bash -c "cd /opt/guardian/guardian && docker compose restart"
           curl --retry 20 --retry-delay 3 --retry-all-errors -fsS -H 'X-Guardian: 1' http://127.0.0.1:40001/api/status | jq -e '.exists == false'
           test "$before" = "$(sudo sha256sum /opt/guardian/guardian/data/bootstrap)"
+
+      - name: 测试动态上游和菜单
+        run: |
+          set -euo pipefail
+          url=http://127.0.0.1:40001/api
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:40000/)" = 503
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Guardian: 1' "$url/origin")" = 401
+          sudo test -d /mnt/guardian-check/guardian-cache
+          sudo cat /opt/guardian/guardian/data/bootstrap | jq -Rs '{Name:"tester",Password:"offline-Example-12345",Boot:rtrimstr("\n")}' | curl -fsS -H 'X-Guardian: 1' -H 'Content-Type: application/json' -c "$RUNNER_TEMP/cookie" --data-binary @- "$url/login" >/dev/null
+          mkdir "$RUNNER_TEMP/www"
+          echo proxytest > "$RUNNER_TEMP/www/index.html"
+          python3 -m http.server 8096 --directory "$RUNNER_TEMP/www" &
+          curl -fsS -H 'X-Guardian: 1' -b "$RUNNER_TEMP/cookie" -d '{"url":"http://host.docker.internal:8096"}' "$url/origin"
+          curl -fsS --retry 4 --retry-all-errors http://127.0.0.1:40000/ | grep proxytest
+          sudo bash install.sh --upgrade --force --zip "$PWD/程序/Guardian-2.0-release.zip"
+          sudo bash install.sh --rollback --yes
+          curl -fsS http://127.0.0.1:40000/ | grep proxytest
+          sudo bash install.sh --uninstall --yes
+          sudo bash install.sh --start
